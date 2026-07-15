@@ -1,0 +1,408 @@
+﻿<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>生体信号ロガー｜自律神経計測システム</title>
+  <meta name="description" content="Polar H10 と Arduino Leonardo を使った音楽刺激実験用の生体信号リアルタイムロギングシステム" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-primary:    #0a0d14;
+      --bg-secondary:  #111620;
+      --bg-card:       #161c2a;
+      --bg-card-hover: #1c2438;
+      --border:        rgba(99, 130, 255, 0.15);
+      --border-active: rgba(99, 130, 255, 0.5);
+      --accent-blue:   #6382ff;
+      --accent-teal:   #00d4aa;
+      --accent-amber:  #f5a623;
+      --accent-red:    #ff5c5c;
+      --accent-green:  #4cff91;
+      --text-primary:  #e8eaf6;
+      --text-secondary:#8892b0;
+      --text-dim:      #4a5568;
+      --hr-color:      #ff6b6b;
+      --eda-color:     #00d4aa;
+      --radius-sm: 6px;
+      --radius-md: 12px;
+      --radius-lg: 18px;
+      --shadow-card: 0 4px 24px rgba(0,0,0,0.4), 0 0 0 1px var(--border);
+      --shadow-glow-blue: 0 0 20px rgba(99,130,255,0.2);
+      --shadow-glow-teal: 0 0 20px rgba(0,212,170,0.2);
+    }
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html { font-size: 16px; scroll-behavior: smooth; }
+    body {
+      font-family: 'Inter', sans-serif;
+      background: var(--bg-primary);
+      color: var(--text-primary);
+      min-height: 100vh;
+      line-height: 1.6;
+      overflow-x: hidden;
+    }
+    body::before {
+      content: '';
+      position: fixed;
+      inset: 0;
+      background-image:
+        linear-gradient(rgba(99,130,255,0.03) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(99,130,255,0.03) 1px, transparent 1px);
+      background-size: 40px 40px;
+      pointer-events: none;
+      z-index: 0;
+    }
+    .app-wrapper {
+      position: relative;
+      z-index: 1;
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 24px 20px 48px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 32px;
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--border);
+    }
+    .header-left { display: flex; align-items: center; gap: 16px; }
+    .logo-icon {
+      width: 44px; height: 44px;
+      background: linear-gradient(135deg, var(--accent-blue), var(--accent-teal));
+      border-radius: var(--radius-md);
+      display: flex; align-items: center; justify-content: center;
+      font-size: 22px;
+      box-shadow: var(--shadow-glow-blue);
+    }
+    .header-title { font-size: 1.4rem; font-weight: 700; letter-spacing: -0.02em; }
+    .header-subtitle { font-size: 0.78rem; color: var(--text-secondary); margin-top: 2px; }
+    .session-clock {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 0.82rem;
+      color: var(--text-secondary);
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 6px 12px;
+    }
+    .session-clock span { color: var(--accent-teal); font-weight: 500; }
+    .control-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+    .device-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 20px;
+      transition: border-color 0.3s, box-shadow 0.3s;
+      position: relative;
+      overflow: hidden;
+    }
+    .device-card::before {
+      content: '';
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      height: 2px;
+      border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+      transition: opacity 0.3s;
+      opacity: 0;
+    }
+    .device-card.polar::before  { background: linear-gradient(90deg, var(--hr-color), var(--accent-amber)); }
+    .device-card.arduino::before{ background: linear-gradient(90deg, var(--eda-color), var(--accent-blue)); }
+    .device-card.connected { border-color: var(--border-active); box-shadow: var(--shadow-glow-blue); }
+    .device-card.connected::before { opacity: 1; }
+    .device-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+    }
+    .device-name-group { display: flex; align-items: center; gap: 10px; }
+    .device-icon {
+      width: 36px; height: 36px;
+      border-radius: var(--radius-sm);
+      display: flex; align-items: center; justify-content: center;
+      font-size: 18px;
+    }
+    .device-card.polar   .device-icon { background: rgba(255,107,107,0.15); }
+    .device-card.arduino .device-icon { background: rgba(0,212,170,0.15); }
+    .device-label { font-size: 0.95rem; font-weight: 600; }
+    .device-protocol { font-size: 0.7rem; color: var(--text-secondary); font-family: 'JetBrains Mono', monospace; }
+    .status-badge {
+      display: flex; align-items: center; gap: 6px;
+      font-size: 0.72rem; font-weight: 500;
+      padding: 4px 10px;
+      border-radius: 20px;
+      border: 1px solid transparent;
+      transition: all 0.3s;
+    }
+    .status-badge.disconnected { background: rgba(74,85,104,0.3); color: var(--text-dim); border-color: rgba(74,85,104,0.3); }
+    .status-badge.connecting   { background: rgba(245,166,35,0.15); color: var(--accent-amber); border-color: rgba(245,166,35,0.3); }
+    .status-badge.connected    { background: rgba(76,255,145,0.12); color: var(--accent-green); border-color: rgba(76,255,145,0.3); }
+    .status-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+    .status-badge.connected .status-dot  { animation: pulse-dot 1.5s ease-in-out infinite; }
+    .status-badge.connecting .status-dot { animation: blink 0.8s ease-in-out infinite; }
+    @keyframes pulse-dot { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.5; transform: scale(0.8); } }
+    @keyframes blink     { 0%, 100% { opacity: 1; } 50% { opacity: 0.2; } }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      font-family: 'Inter', sans-serif;
+      font-size: 0.82rem;
+      font-weight: 600;
+      padding: 9px 18px;
+      border: none;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      transition: all 0.2s ease;
+      letter-spacing: 0.01em;
+      white-space: nowrap;
+      width: 100%;
+    }
+    .btn:active { transform: translateY(1px); }
+    .btn:disabled { opacity: 0.4; cursor: not-allowed; transform: none; }
+    .btn-polar   { background: linear-gradient(135deg, rgba(255,107,107,0.2), rgba(245,166,35,0.2)); color: #ff9999; border: 1px solid rgba(255,107,107,0.35); }
+    .btn-polar:hover:not(:disabled)   { background: linear-gradient(135deg, rgba(255,107,107,0.35), rgba(245,166,35,0.35)); box-shadow: 0 0 12px rgba(255,107,107,0.25); }
+    .btn-arduino { background: linear-gradient(135deg, rgba(0,212,170,0.2), rgba(99,130,255,0.2)); color: var(--eda-color); border: 1px solid rgba(0,212,170,0.35); }
+    .btn-arduino:hover:not(:disabled) { background: linear-gradient(135deg, rgba(0,212,170,0.35), rgba(99,130,255,0.35)); box-shadow: var(--shadow-glow-teal); }
+    .btn-record {
+      background: linear-gradient(135deg, #2d4a3e, #1d3a2e);
+      color: var(--accent-green);
+      border: 1px solid rgba(76,255,145,0.3);
+      font-size: 0.92rem; padding: 12px 24px; border-radius: var(--radius-md);
+    }
+    .btn-record:hover:not(:disabled) { background: linear-gradient(135deg, #3d6a4e, #2d5a3e); box-shadow: 0 0 20px rgba(76,255,145,0.2); }
+    .btn-record.recording { background: linear-gradient(135deg, #4a1d1d, #3a1515); color: var(--accent-red); border-color: rgba(255,92,92,0.4); animation: recording-pulse 2s ease-in-out infinite; }
+    @keyframes recording-pulse { 0%, 100% { box-shadow: 0 0 10px rgba(255,92,92,0.2); } 50% { box-shadow: 0 0 25px rgba(255,92,92,0.4); } }
+    .btn-csv { background: linear-gradient(135deg, rgba(99,130,255,0.2), rgba(0,212,170,0.2)); color: var(--accent-blue); border: 1px solid rgba(99,130,255,0.35); font-size: 0.92rem; padding: 12px 24px; border-radius: var(--radius-md); }
+    .btn-csv:hover:not(:disabled) { background: linear-gradient(135deg, rgba(99,130,255,0.35), rgba(0,212,170,0.35)); box-shadow: var(--shadow-glow-blue); }
+    .record-bar {
+      display: grid;
+      grid-template-columns: 1fr 1fr auto;
+      gap: 16px;
+      align-items: center;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 16px 20px;
+      margin-bottom: 20px;
+    }
+    .record-meta { display: flex; align-items: center; gap: 20px; }
+    .meta-item { display: flex; flex-direction: column; gap: 2px; }
+    .meta-label { font-size: 0.68rem; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.08em; }
+    .meta-value { font-family: 'JetBrains Mono', monospace; font-size: 0.9rem; font-weight: 500; color: var(--text-primary); }
+    .monitor-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 20px; }
+    .metric-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 20px 24px;
+      position: relative;
+      overflow: hidden;
+      transition: border-color 0.3s, box-shadow 0.3s;
+    }
+    .metric-card.has-data { border-color: var(--border-active); }
+    .metric-card::after {
+      content: '';
+      position: absolute;
+      bottom: 0; left: 0; right: 0;
+      height: 60px;
+      background: linear-gradient(to top, var(--bg-card), transparent);
+      pointer-events: none;
+    }
+    .metric-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+    .metric-title-group { display: flex; align-items: center; gap: 8px; }
+    .metric-dot { width: 10px; height: 10px; border-radius: 50%; }
+    .metric-card.hr  .metric-dot { background: var(--hr-color); box-shadow: 0 0 8px var(--hr-color); }
+    .metric-card.eda .metric-dot { background: var(--eda-color); box-shadow: 0 0 8px var(--eda-color); }
+    .metric-title { font-size: 0.8rem; font-weight: 600; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.06em; }
+    .metric-unit  { font-size: 0.7rem; color: var(--text-dim); font-family: 'JetBrains Mono', monospace; }
+    .metric-value { font-family: 'JetBrains Mono', monospace; font-size: 3.2rem; font-weight: 500; line-height: 1; margin-bottom: 4px; transition: color 0.3s; }
+    .metric-card.hr  .metric-value { color: var(--hr-color); }
+    .metric-card.eda .metric-value { color: var(--eda-color); }
+    .metric-card .metric-value.no-data { color: var(--text-dim); font-size: 2rem; }
+    .metric-sublabel { font-size: 0.72rem; color: var(--text-secondary); margin-bottom: 16px; }
+    .waveform-canvas { width: 100%; height: 60px; display: block; border-radius: var(--radius-sm); opacity: 0.8; }
+    .log-panel { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 16px; margin-bottom: 20px; }
+    .log-panel-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+    .log-panel-title { font-size: 0.78rem; font-weight: 600; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.08em; display: flex; align-items: center; gap: 6px; }
+    .btn-clear-log { font-size: 0.7rem; padding: 3px 8px; background: transparent; border: 1px solid var(--border); color: var(--text-dim); border-radius: var(--radius-sm); cursor: pointer; font-family: 'Inter', sans-serif; transition: all 0.2s; }
+    .btn-clear-log:hover { border-color: var(--border-active); color: var(--text-secondary); }
+    .log-output { font-family: 'JetBrains Mono', monospace; font-size: 0.75rem; line-height: 1.7; max-height: 180px; overflow-y: auto; color: var(--text-secondary); }
+    .log-output::-webkit-scrollbar { width: 4px; }
+    .log-output::-webkit-scrollbar-track { background: transparent; }
+    .log-output::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+    .log-line { padding: 1px 0; }
+    .log-line.info    { color: var(--accent-blue); }
+    .log-line.success { color: var(--accent-green); }
+    .log-line.warning { color: var(--accent-amber); }
+    .log-line.error   { color: var(--accent-red); }
+    .log-line.data    { color: var(--text-secondary); }
+    .stats-bar { display: flex; gap: 16px; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 12px 20px; margin-bottom: 20px; flex-wrap: wrap; }
+    .stat-item { display: flex; align-items: center; gap: 8px; font-size: 0.78rem; }
+    .stat-label { color: var(--text-dim); }
+    .stat-value { font-family: 'JetBrains Mono', monospace; font-weight: 500; color: var(--text-primary); }
+    .stat-sep { color: var(--border); font-size: 1rem; }
+    .footer-note { text-align: center; font-size: 0.7rem; color: var(--text-dim); margin-top: 32px; line-height: 1.8; }
+    @media (max-width: 700px) {
+      .control-grid  { grid-template-columns: 1fr; }
+      .monitor-grid  { grid-template-columns: 1fr; }
+      .record-bar    { grid-template-columns: 1fr 1fr; }
+    }
+    @keyframes fadeInUp { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: translateY(0); } }
+    .device-card, .metric-card, .record-bar, .log-panel, .stats-bar { animation: fadeInUp 0.4s ease both; }
+    .device-card:nth-child(1) { animation-delay: 0.05s; }
+    .device-card:nth-child(2) { animation-delay: 0.1s; }
+    .metric-card:nth-child(1) { animation-delay: 0.15s; }
+    .metric-card:nth-child(2) { animation-delay: 0.2s; }
+  </style>
+</head>
+<body>
+<div class="app-wrapper">
+  <header>
+    <div class="header-left">
+      <div class="logo-icon">🫀</div>
+      <div>
+        <div class="header-title">生体信号ロガー</div>
+        <div class="header-subtitle">Psychophysiology Biosignal Logging System — 自律神経計測</div>
+      </div>
+    </div>
+    <div class="session-clock">UTC+9 &nbsp;<span id="clock">--:--:--</span></div>
+  </header>
+
+  <div class="control-grid">
+    <div class="device-card polar" id="card-polar">
+      <div class="device-header">
+        <div class="device-name-group">
+          <div class="device-icon">❤️</div>
+          <div>
+            <div class="device-label">Polar H10</div>
+            <div class="device-protocol">BLE · Heart Rate Service 0x180D</div>
+          </div>
+        </div>
+        <div class="status-badge disconnected" id="polar-status">
+          <div class="status-dot"></div>
+          <span id="polar-status-text">未接続</span>
+        </div>
+      </div>
+      <button class="btn btn-polar" id="btn-polar" onclick="togglePolar()">
+        <span>📡</span> Polar H10 接続
+      </button>
+    </div>
+    <div class="device-card arduino" id="card-arduino">
+      <div class="device-header">
+        <div class="device-name-group">
+          <div class="device-icon">⚡</div>
+          <div>
+            <div class="device-label">Arduino Leonardo</div>
+            <div class="device-protocol">Web Serial · EDA Sensor · 9600 baud</div>
+          </div>
+        </div>
+        <div class="status-badge disconnected" id="arduino-status">
+          <div class="status-dot"></div>
+          <span id="arduino-status-text">未接続</span>
+        </div>
+      </div>
+      <button class="btn btn-arduino" id="btn-arduino" onclick="toggleArduino()">
+        <span>🔌</span> Arduino 接続
+      </button>
+    </div>
+  </div>
+
+  <div class="record-bar">
+    <div class="record-meta">
+      <div class="meta-item">
+        <span class="meta-label">経過時間</span>
+        <span class="meta-value" id="elapsed-time">00:00:00</span>
+      </div>
+      <div class="meta-item">
+        <span class="meta-label">開始タイムスタンプ</span>
+        <span class="meta-value" id="start-ts">—</span>
+      </div>
+    </div>
+    <div class="record-meta">
+      <div class="meta-item">
+        <span class="meta-label">HRサンプル</span>
+        <span class="meta-value" id="hr-count">0</span>
+      </div>
+      <div class="meta-item">
+        <span class="meta-label">EDAサンプル</span>
+        <span class="meta-value" id="eda-count">0</span>
+      </div>
+    </div>
+    <div style="display:flex; gap:10px; align-items:center;">
+      <button class="btn btn-record" id="btn-record" onclick="toggleRecording()" disabled>
+        <span id="record-icon">⏺</span>
+        <span id="record-label">記録開始</span>
+      </button>
+      <button class="btn btn-csv" id="btn-csv" onclick="downloadCSV()" disabled>
+        <span>💾</span> CSV DL
+      </button>
+    </div>
+  </div>
+
+  <div class="monitor-grid">
+    <div class="metric-card hr" id="metric-hr">
+      <div class="metric-header">
+        <div class="metric-title-group">
+          <div class="metric-dot"></div>
+          <div class="metric-title">Heart Rate</div>
+        </div>
+        <div class="metric-unit">BPM</div>
+      </div>
+      <div class="metric-value no-data" id="hr-value">—</div>
+      <div class="metric-sublabel" id="hr-sublabel">Polar H10 未接続</div>
+      <canvas class="waveform-canvas" id="hr-canvas"></canvas>
+    </div>
+    <div class="metric-card eda" id="metric-eda">
+      <div class="metric-header">
+        <div class="metric-title-group">
+          <div class="metric-dot"></div>
+          <div class="metric-title">EDA (皮膚電気活動)</div>
+        </div>
+        <div class="metric-unit">Raw ADC / μS</div>
+      </div>
+      <div class="metric-value no-data" id="eda-value">—</div>
+      <div class="metric-sublabel" id="eda-sublabel">Arduino 未接続</div>
+      <canvas class="waveform-canvas" id="eda-canvas"></canvas>
+    </div>
+  </div>
+
+  <div class="stats-bar">
+    <div class="stat-item"><span class="stat-label">総サンプル</span><span class="stat-value" id="stat-total">0</span></div>
+    <span class="stat-sep">|</span>
+    <div class="stat-item"><span class="stat-label">HR最新</span><span class="stat-value" id="stat-hr-latest">—</span></div>
+    <span class="stat-sep">|</span>
+    <div class="stat-item"><span class="stat-label">EDA最新</span><span class="stat-value" id="stat-eda-latest">—</span></div>
+    <span class="stat-sep">|</span>
+    <div class="stat-item"><span class="stat-label">HR平均 (直近60s)</span><span class="stat-value" id="stat-hr-avg">—</span></div>
+    <span class="stat-sep">|</span>
+    <div class="stat-item"><span class="stat-label">EDA平均 (直近60s)</span><span class="stat-value" id="stat-eda-avg">—</span></div>
+  </div>
+
+  <div class="log-panel">
+    <div class="log-panel-header">
+      <div class="log-panel-title"><span>📋</span> システムログ</div>
+      <button class="btn-clear-log" onclick="clearLog()">ログクリア</button>
+    </div>
+    <div class="log-output" id="log-output"></div>
+  </div>
+
+  <div class="footer-note">
+    ⚠️ Web Bluetooth API は Chrome/Edge (HTTPS or localhost) のみ対応 ·
+    Web Serial API は Chrome/Edge のみ対応 ·
+    実験データは全てブラウザメモリ内に保存されます。ページ更新でデータは消えます。
+  </div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
