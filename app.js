@@ -1,4 +1,4 @@
-﻿/**
+/**
  * ============================================================
  *  生体信号ロギングシステム — app.js
  *  Biosignal Logging System for Psychophysiology Experiments
@@ -33,6 +33,20 @@ let polarDevice = null;
 
 /** @type {BluetoothRemoteGATTCharacteristic|null} HR計測Characteristic */
 let hrCharacteristic = null;
+
+/**
+ * ユーザーが意図的に切断ボタンを押したかどうかのフラグ。
+ * true のとき onPolarDisconnected() は自動再接続を行わない。
+ * GATT セットアップ中の誤イベント発火で再接続ループに入るのを防ぐ。
+ */
+let polarUserDisconnected = false;
+
+/**
+ * 自動再接続の試行回数上限。
+ * Polar H10 は初回ペアリング時に一瞬 gattserverdisconnected を発火することがある。
+ */
+const MAX_RECONNECT_ATTEMPTS = 5;
+let   polarReconnectCount    = 0;
 
 /** @type {SerialPort|null} Web Serial ポートオブジェクト */
 let arduinoPort = null;
@@ -194,12 +208,15 @@ function syncRecordButton() {
  */
 async function togglePolar() {
   if (polarDevice && polarDevice.gatt.connected) {
-    // ----- 切断 -----
+    // ----- ユーザーによる明示的切断 -----
+    // フラグを立てることで onPolarDisconnected() が自動再接続しないようにする
+    polarUserDisconnected = true;
+    polarReconnectCount   = 0;
     log('Polar H10 を切断しています…', 'warning');
     try {
       polarDevice.gatt.disconnect();
     } catch (e) { /* 無視 */ }
-    onPolarDisconnected();
+    // gattserverdisconnected イベントが onPolarDisconnected を呼ぶので、ここでは呼ばない
     return;
   }
 
@@ -211,45 +228,36 @@ async function togglePolar() {
 
   setDeviceStatus('polar', 'connecting', '接続中…');
   ui.btnPolar.disabled = true;
+  polarUserDisconnected = false;
+  polarReconnectCount   = 0;
   log('Polar H10 を検索中… ブラウザのデバイス選択ダイアログが開きます。', 'info');
 
   try {
-    // ユーザーに BLE デバイス選択ダイアログを表示
-    // Heart Rate Service (0x180D) を持つデバイスのみ表示
+    // ユーザーに BLE デバイス選択ダイアログを表示。
+    //
+    // 修正ポイント①:
+    //   filters に namePrefix: 'Polar' のみを指定し、
+    //   heart_rate サービスは optionalServices にだけ記載する。
+    //   filters と optionalServices 両方に同じサービスを重複指定すると
+    //   一部の Chrome バージョンで GATT 接続直後に切断が発生することがある。
     polarDevice = await navigator.bluetooth.requestDevice({
       filters: [
-        { services: ['heart_rate'] },      // UUIDフィルタ (0x180D の別名)
-        { namePrefix: 'Polar' },           // 名前プレフィックスでも絞り込み
+        { namePrefix: 'Polar' },           // デバイス名で絞り込み
       ],
-      optionalServices: ['heart_rate'],
+      optionalServices: [
+        'heart_rate',                      // 0x180D — HR サービス
+        'battery_service',                 // 0x180F — バッテリー (将来拡張用)
+      ],
     });
 
     log(`デバイス検出: ${polarDevice.name}`, 'success');
 
-    // 切断イベントのリスナー登録
-    polarDevice.addEventListener('gattserverdisconnected', onPolarDisconnected);
-
-    // GATT サーバーに接続
-    const server = await polarDevice.gatt.connect();
-    log('GATT サーバー接続成功。Heart Rate Service を取得中…', 'info');
-
-    // Heart Rate Service (0x180D) を取得
-    const service = await server.getPrimaryService('heart_rate');
-
-    // Heart Rate Measurement Characteristic (0x2A37) を取得
-    hrCharacteristic = await service.getCharacteristic('heart_rate_measurement');
-
-    // Notify を有効化して、データを連続受信できるようにする
-    await hrCharacteristic.startNotifications();
-    hrCharacteristic.addEventListener('characteristicvaluechanged', onHRDataReceived);
-
-    setDeviceStatus('polar', 'connected', '接続済み');
-    ui.btnPolar.textContent = '';
-    ui.btnPolar.innerHTML = '<span>🔴</span> Polar H10 切断';
-    ui.hrSublabel.textContent = `${polarDevice.name} — 受信中`;
-    log(`Polar H10 接続完了。HR Notification 開始。`, 'success');
-
-    syncRecordButton();
+    // 修正ポイント②:
+    //   gattserverdisconnected リスナーは requestDevice 直後ではなく、
+    //   GATT セットアップが完了した後に登録する。
+    //   早期登録するとセットアップ中の内部 BLE 再ネゴシエーションで
+    //   誤ってリスナーが発火し、1秒切断のように見える現象が起きる。
+    await connectPolarGATT();
 
   } catch (err) {
     log(`Polar H10 接続エラー: ${err.message}`, 'error');
@@ -260,22 +268,109 @@ async function togglePolar() {
 }
 
 /**
- * Polar H10 が切断されたときに呼ばれる（イベントリスナー + 手動切断）
+ * GATT サーバーへの接続・サービス取得・Notification 有効化を行う。
+ * 自動再接続時にも呼び出される共通関数。
  */
-function onPolarDisconnected() {
-  polarDevice    = null;
-  hrCharacteristic = null;
+async function connectPolarGATT() {
+  setDeviceStatus('polar', 'connecting', '接続中…');
 
-  setDeviceStatus('polar', 'disconnected', '未接続');
+  // GATT サーバーに接続
+  const server = await polarDevice.gatt.connect();
+  log('GATT サーバー接続成功。Heart Rate Service を取得中…', 'info');
+
+  // Heart Rate Service (0x180D) を取得
+  const service = await server.getPrimaryService('heart_rate');
+
+  // Heart Rate Measurement Characteristic (0x2A37) を取得
+  hrCharacteristic = await service.getCharacteristic('heart_rate_measurement');
+
+  // Notify を有効化して、データを連続受信できるようにする
+  await hrCharacteristic.startNotifications();
+
+  // 修正ポイント③:
+  //   Notification リスナーを登録する前に、古いリスナーがあれば削除する。
+  //   再接続時に同じハンドラが二重登録されるのを防ぐ。
+  hrCharacteristic.removeEventListener('characteristicvaluechanged', onHRDataReceived);
+  hrCharacteristic.addEventListener('characteristicvaluechanged', onHRDataReceived);
+
+  // 修正ポイント④:
+  //   GATT セットアップ完了後に切断イベントリスナーを登録する。
+  //   これにより、セットアップ中の内部 BLE 状態変化で誤発火しない。
+  polarDevice.removeEventListener('gattserverdisconnected', onPolarDisconnected);
+  polarDevice.addEventListener('gattserverdisconnected', onPolarDisconnected);
+
+  polarReconnectCount = 0; // 接続成功したらカウンターをリセット
+
+  setDeviceStatus('polar', 'connected', '接続済み');
   ui.btnPolar.disabled = false;
-  ui.btnPolar.innerHTML = '<span>📡</span> Polar H10 接続';
-  ui.hrValue.textContent = '—';
-  ui.hrValue.classList.add('no-data');
-  ui.hrSublabel.textContent = 'Polar H10 未接続';
-  ui.metricHr.classList.remove('has-data');
+  ui.btnPolar.innerHTML = '<span>🔴</span> Polar H10 切断';
+  ui.hrSublabel.textContent = `${polarDevice.name} — 受信中`;
+  log(`Polar H10 接続完了。HR Notification 開始。`, 'success');
 
-  log('Polar H10 が切断されました。', 'warning');
   syncRecordButton();
+}
+
+/**
+ * Polar H10 が切断されたときに呼ばれる（gattserverdisconnected イベントハンドラ）
+ *
+ * ユーザーが意図的に切断した場合 (polarUserDisconnected=true) は UI をリセットのみ。
+ * 意図しない切断の場合 (例: BLE 範囲外、電池切れ) は自動再接続を試みる。
+ */
+async function onPolarDisconnected() {
+  log('Polar H10 から切断イベントを受信。', 'warning');
+
+  if (polarUserDisconnected) {
+    // ---- ユーザーが切断ボタンを押した場合 ----
+    polarDevice      = null;
+    hrCharacteristic = null;
+    setDeviceStatus('polar', 'disconnected', '未接続');
+    ui.btnPolar.disabled = false;
+    ui.btnPolar.innerHTML = '<span>📡</span> Polar H10 接続';
+    ui.hrValue.textContent = '—';
+    ui.hrValue.classList.add('no-data');
+    ui.hrSublabel.textContent = 'Polar H10 未接続';
+    ui.metricHr.classList.remove('has-data');
+    log('Polar H10 切断完了。', 'warning');
+    syncRecordButton();
+    return;
+  }
+
+  // ---- 意図しない切断: 自動再接続を試みる ----
+  polarReconnectCount++;
+  if (polarReconnectCount > MAX_RECONNECT_ATTEMPTS) {
+    log(`自動再接続が ${MAX_RECONNECT_ATTEMPTS} 回失敗しました。手動で再接続してください。`, 'error');
+    polarDevice      = null;
+    hrCharacteristic = null;
+    setDeviceStatus('polar', 'disconnected', '未接続');
+    ui.btnPolar.disabled = false;
+    ui.btnPolar.innerHTML = '<span>📡</span> Polar H10 接続';
+    ui.hrValue.classList.add('no-data');
+    ui.hrSublabel.textContent = 'Polar H10 未接続';
+    ui.metricHr.classList.remove('has-data');
+    syncRecordButton();
+    return;
+  }
+
+  log(`自動再接続を試みます… (${polarReconnectCount}/${MAX_RECONNECT_ATTEMPTS})`, 'warning');
+  setDeviceStatus('polar', 'connecting', `再接続中 ${polarReconnectCount}/${MAX_RECONNECT_ATTEMPTS}`);
+
+  // 少し待ってから再接続 (Polar H10 のファームウェアが再接続を受け入れるまでの余裕)
+  await sleep(1500);
+
+  try {
+    await connectPolarGATT();
+  } catch (err) {
+    log(`再接続失敗: ${err.message}`, 'error');
+    // gattserverdisconnected が再度発火するので、次のリトライは自動的に呼ばれる
+  }
+}
+
+/**
+ * 指定ミリ秒待機するユーティリティ
+ * @param {number} ms 待機時間 [ms]
+ */
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
 }
 
 /**
